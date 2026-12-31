@@ -51,7 +51,11 @@ const card =
       /></template>
     </WorkflowCanvas>
 
-    <div class="pointer-events-none absolute inset-y-3 left-3 z-10 flex w-72 flex-col gap-2">
+    <div
+      class="pointer-events-none absolute inset-y-3 left-3 z-10 flex w-72 flex-col gap-2"
+      data-flow
+      data-flow-from="left"
+    >
       <div class="pointer-events-auto self-start">
         <UButton
           :color="library ? 'primary' : 'neutral'"
@@ -69,7 +73,11 @@ const card =
       </div>
     </div>
 
-    <div class="pointer-events-none absolute inset-y-3 right-3 z-10 flex w-80 flex-col gap-2">
+    <div
+      class="pointer-events-none absolute inset-y-3 right-3 z-10 flex w-80 flex-col gap-2"
+      data-flow
+      data-flow-from="right"
+    >
       <div class="pointer-events-auto flex items-center justify-end gap-1.5">
         <slot name="toolbar" />
         <UButton

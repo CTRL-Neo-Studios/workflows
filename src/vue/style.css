@@ -30,6 +30,18 @@
   --wf-type-generic: oklch(0.62 0.03 260);
   --wf-exec: var(--ui-text-highlighted, currentColor);
   --wf-surface: var(--ui-bg, white);
+
+  /* How long nodes and wires take to come or glide to another place, and to go. */
+  --wf-enter: 220ms;
+  --wf-exit: 180ms;
+  --wf-ease: cubic-bezier(0.2, 0.78, 0.24, 1);
+}
+
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --wf-enter: 0ms;
+    --wf-exit: 0ms;
+  }
 }
 
 /* Canvas: a dot grid that moves and scales with the view (background size/position set inline). */

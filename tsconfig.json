@@ -22,7 +22,8 @@
     "noEmit": true
   },
   "vueCompilerOptions": {
-    "strictTemplates": true
+    "strictTemplates": true,
+    "dataAttributes": ["data-*"]
   },
   "include": ["src", "playground"]
 }

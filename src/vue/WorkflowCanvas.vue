@@ -49,6 +49,7 @@ import {
   type XY,
 } from "./editor";
 import type { Frame } from "../core";
+import { useCanvasMotion } from "./motion";
 import { typeColor } from "./theme";
 import WorkflowFrame from "./WorkflowFrame.vue";
 import WorkflowMinimap from "./WorkflowMinimap.vue";
@@ -197,12 +198,34 @@ const edges = computed<Edge[]>(() => {
 // applies its own changes (a delete, say), and a document update landing in that window was dropped.
 // Nodes go first, in one watcher: VueFlow drops an edge whose node it doesn't have yet, and two watchers of
 // one component run in the order they were triggered. Selection lives only in the store, so it's carried over.
+const root = ref<HTMLElement>();
+const motion = useCanvasMotion(root, findNode);
+let shownGraph = editor.graphId.value;
+/** A wire just dropped is there already. */
+let joined = false;
 watch(
   [nodes, edges],
-  ([nextNodes, nextEdges]) => {
+  ([nextNodes, nextEdges], [wasNodes = [], wasEdges = []]) => {
     const nodesOn = new Set(getSelectedNodes.value.map((n) => n.id));
     const edgesOn = new Set(getSelectedEdges.value.map((e) => e.id));
-    setNodes(nextNodes.map((n) => ({ ...n, selected: nodesOn.has(n.id) })));
+    // Another block's graph comes in as a whole (see `graphId` below).
+    const another = shownGraph !== editor.graphId.value;
+    shownGraph = editor.graphId.value;
+    if (another) motion.settle();
+    const from = another
+      ? new Map<string, XY>()
+      : motion.change(
+          { nodes: wasNodes, edges: joined ? nextEdges : wasEdges },
+          { nodes: nextNodes, edges: nextEdges },
+        );
+    joined = false;
+    setNodes(
+      nextNodes.map((n) => ({
+        ...n,
+        position: from.get(n.id) ?? n.position,
+        selected: nodesOn.has(n.id),
+      })),
+    );
     setEdges(nextEdges.map((e) => ({ ...e, selected: edgesOn.has(e.id) })));
   },
   { immediate: true },
@@ -213,6 +236,7 @@ watch(selectedIds, (ids) => (editor.selection.value = ids), { immediate: true })
 
 // Arranging uses the nodes' rendered sizes, which only the canvas knows.
 function arrangeSelected(op: ArrangeOp): void {
+  motion.settle();
   const rects = selectedIds.value.flatMap((id) => {
     const n = findNode(id);
     return n ? [{ id, ...n.position, width: n.dimensions.width, height: n.dimensions.height }] : [];
@@ -277,7 +301,7 @@ function onConnectStart({ nodeId, handleId: handle, handleType }: OnConnectStart
       : undefined;
 }
 function onConnect(c: Connection): void {
-  connected = true;
+  connected = joined = true;
   editor.connect(portRef(c.source, c.sourceHandle), portRef(c.target, c.targetHandle));
 }
 function onConnectEnd(event?: MouseEvent | TouchEvent): void {
@@ -358,7 +382,6 @@ function onViewport(v: ViewportTransform): void {
 }
 
 // Where the pointer last was over the canvas, in screen coordinates: paste and Tab add there.
-const root = ref<HTMLElement>();
 let pointer: XY | undefined;
 const flowAt = (screen: XY): XY => screenToFlowCoordinate(screen);
 // Nodes are placed by their top-left corner; this puts the cursor a little inside the new node.
@@ -446,6 +469,7 @@ function notice(text: string): void {
 }
 
 function groupSelected(): void {
+  motion.settle();
   const box = getRectOfNodes(getSelectedNodes.value);
   editor.addGroup({ x: box.x - 24, y: box.y - 60, width: box.width + 48, height: box.height + 84 });
 }
@@ -534,6 +558,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 // VueFlow's pane cancels mousedown, so clicking it wouldn't focus the canvas.
 function onPointerdown(event: PointerEvent): void {
+  motion.settle();
   if (!root.value?.contains(document.activeElement) && !editable(event.target))
     root.value?.focus({ preventScroll: true });
 }
@@ -804,6 +829,7 @@ watch(editor.focused, async (request) => {
 });
 watch(editor.graphId, async () => {
   await nextTick();
+  motion.comeIn();
   await fit();
 });
 
@@ -838,10 +864,12 @@ function addComment(screen: XY): void {
       ref="root"
       class="wf-canvas relative size-full outline-none"
       tabindex="-1"
+      data-flow
       :style="grid"
       @dragover.prevent
       @drop.prevent="onDrop"
       @pointerdown.capture="onPointerdown"
+      @keydown.capture="$event.key.startsWith('Arrow') && motion.settle()"
       @pointermove="pointer = { x: $event.clientX, y: $event.clientY }"
       @pointerleave="pointer = undefined"
       @dblclick="onDblclick"
@@ -849,6 +877,7 @@ function addComment(screen: XY): void {
     >
       <VueFlow
         :id="flowId"
+        data-flow="off"
         :connection-mode="ConnectionMode.Strict"
         :default-viewport="doc.view.viewport ?? { x: 0, y: 0, zoom: 1 }"
         :delete-key-code="['Backspace', 'Delete']"
@@ -891,6 +920,7 @@ function addComment(screen: XY): void {
       <!-- Overlays, kept clear of panels over the canvas's edges (`insets`). -->
       <div
         class="pointer-events-none absolute inset-y-0 z-5"
+        data-flow-id="wf-overlays"
         :style="{ left: `${insets.left ?? 0}px`, right: `${insets.right ?? 0}px` }"
       >
         <div
@@ -1057,7 +1087,7 @@ function addComment(screen: XY): void {
             size="sm"
             icon="i-lucide-zoom-in"
             :aria-label="m.zoomIn"
-            @click="zoomIn()"
+            @click="zoomIn({ duration: 200 })"
           />
           <UButton
             color="neutral"
@@ -1065,7 +1095,7 @@ function addComment(screen: XY): void {
             size="sm"
             icon="i-lucide-zoom-out"
             :aria-label="m.zoomOut"
-            @click="zoomOut()"
+            @click="zoomOut({ duration: 200 })"
           />
           <UButton
             color="neutral"
@@ -1095,12 +1125,9 @@ function addComment(screen: XY): void {
           />
         </UFieldGroup>
 
-        <WorkflowMinimap
-          v-if="minimap"
-          class="pointer-events-auto absolute right-3 bottom-3"
-          :flow-id="flowId"
-          :editor="editor"
-        />
+        <div v-if="minimap" class="pointer-events-auto absolute right-3 bottom-3 flex">
+          <WorkflowMinimap :flow-id="flowId" :editor="editor" />
+        </div>
       </div>
 
       <WorkflowQuickAdd
