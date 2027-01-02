@@ -57,12 +57,30 @@ function nth<X>(items: readonly X[], index: number): X {
 
 const pad = (n: number, width: number) => String(n).padStart(width, "0");
 
+/** A value of any kind inside a text: text as it is, nothing for none, a list's items with commas. */
+function written(value: unknown): string {
+  if (value === undefined || value === null) return "";
+  if (typeof value === "string") return value;
+  if (Array.isArray(value)) return value.map(written).join(", ");
+  if (value instanceof Map) return JSON.stringify(Object.fromEntries(value));
+  return typeof value === "object" ? JSON.stringify(value) : String(value as number | boolean);
+}
+
 export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
+  // Any value can stand in a text: "Found {count} notes".
+  .conversion({ from: num, to: str, convert: written })
+  .conversion({ from: bool, to: str, convert: written })
+  .conversion({ from: t("any"), to: str, convert: written })
   // Colors after Scratch's: Control amber, Operators green, Lists red.
-  .category({ id: "std.control", label: "Control", color: "amber", icon: "i-lucide-repeat" })
+  .category({
+    id: "std.control",
+    label: "Decide & repeat",
+    color: "amber",
+    icon: "i-lucide-repeat",
+  })
   .category({
     id: "std.operators",
-    label: "Operators",
+    label: "Compare & calculate",
     color: "green",
     icon: "i-lucide-calculator",
   })
@@ -78,10 +96,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.if",
     version: 1,
     mode: "exec",
-    label: "If",
+    label: "If {condition}",
     category: "std.control",
-    description:
-      "Runs then or else, then continues on done. Values set in the branch stay visible after it.",
+    description: "Does the steps in it when this is so, else the ones under Otherwise.",
     exec: { out: ["then", "else", "done"] },
     inputs: { condition: { type: bool, required: true } },
     async run(ctx) {
@@ -93,11 +110,12 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.forEach",
     version: 1,
     mode: "exec",
-    label: "For Each",
+    label: "For each item in {list}",
     category: "std.control",
-    description: "Runs body once per item, each in its own scope, then continues on done.",
+    description: "Does the steps in it once for every item of a list.",
     typeParams: [{ name: "T" }],
     exec: { out: ["body", "done"] },
+    scopes: { body: ["item", "index"] },
     inputs: { list: { type: List(T), required: true } },
     outputs: { item: { type: T }, index: { type: num } },
     async run(ctx) {
@@ -111,9 +129,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.sequence",
     version: 1,
     mode: "exec",
-    label: "Sequence",
+    label: "One after another",
     category: "std.control",
-    description: "Runs then0, then1, … in order.",
+    description: "Does each way out in order.",
     exec: { out: [] },
     variadic: { kind: "execOut", prefix: "then", min: 1 },
     async run(ctx) {
@@ -127,8 +145,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     label: "Try",
     category: "std.control",
     description:
-      "Runs body; if it faults, runs catch with the error message. Then continues on done. Limits and aborts can't be caught.",
+      "When a step in it fails, does the ones under “If it fails” instead of stopping, and goes on.",
     exec: { out: ["body", "catch", "done"] },
+    scopes: { catch: ["error"] },
     outputs: { error: { type: str } },
     async run(ctx) {
       try {
@@ -147,6 +166,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "{a} = {b}",
     category: "std.operators",
+    description: "Leave a side empty to ask whether there's nothing.",
     typeParams: [{ name: "T" }],
     inputs: { a: { type: T }, b: { type: T } },
     outputs: { result: { type: bool } },
@@ -218,7 +238,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "{a} ÷ {b}",
     category: "std.operators",
-    description: "Faults when b is 0.",
+    description: "Dividing by 0 stops the run.",
     inputs: { a: { type: num, required: true }, b: { type: num, required: true } },
     outputs: { result: { type: num } },
     run: ({ inputs }) => {
@@ -230,10 +250,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.remainder",
     version: 1,
     mode: "pure",
-    label: "{a} mod {b}",
+    label: "Remainder of {a} ÷ {b}",
     category: "std.operators",
-    description:
-      "What's left after dividing a by b, with the sign of b (-1 mod 3 is 2). Faults when b is 0.",
+    description: "What's left over after dividing. Dividing by 0 stops the run.",
     inputs: { a: { type: num, required: true }, b: { type: num, required: true } },
     outputs: { result: { type: num } },
     run: ({ inputs: { a, b } }) => {
@@ -245,8 +264,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.round",
     version: 1,
     mode: "pure",
-    label: "Round {value}",
+    label: "{value} rounded",
     category: "std.operators",
+    description: "The nearest whole number.",
     inputs: { value: { type: num, required: true } },
     outputs: { result: { type: num } },
     run: ({ inputs }) => ({ result: Math.round(inputs.value) }),
@@ -277,8 +297,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "once",
     label: "Now",
     category: "std.operators",
-    description:
-      "The date and time (ISO 8601), read once per run: every use in a run sees the same.",
+    description: "The date and time the run first asked; the same everywhere in a run.",
     outputs: { date: { type: str } },
     run: () => ({ date: new Date().toISOString() }),
   })
@@ -286,10 +305,10 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.formatDate",
     version: 1,
     mode: "pure",
-    label: "Format {date} as {pattern}",
+    label: "{date} written as {pattern}",
     category: "std.operators",
     description:
-      "Writes date in local time, replacing YYYY, MM, DD, HH, mm and ss in pattern. Faults on a date it can't read.",
+      "In your own time zone. YYYY, MM, DD, HH, mm and ss stand for the parts of the date.",
     inputs: {
       date: { type: str, required: true },
       pattern: { type: str, default: "YYYY-MM-DD" },
@@ -315,6 +334,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "Join",
     category: "std.text",
+    description: "Puts pieces of text together.",
     variadic: { kind: "input", prefix: "arg", type: str, min: 1 },
     outputs: { out: { type: str } },
     run: ({ inputs, variadic }) => ({
@@ -327,7 +347,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "{text} contains {search}",
     category: "std.text",
-    description: "Ignores case.",
+    description: "Capital and small letters count as the same.",
     inputs: { text: { type: str, required: true }, search: { type: str, required: true } },
     outputs: { result: { type: bool } },
     run: ({ inputs }) => ({
@@ -338,9 +358,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.replace",
     version: 1,
     mode: "pure",
-    label: "Replace {search} with {replacement} in {text}",
+    label: "{text} with {search} replaced by {replacement}",
     category: "std.text",
-    description: "Replaces every occurrence, matching the text exactly.",
+    description: "Every place it's in. Capital and small letters count as different.",
     inputs: {
       search: { type: str, required: true },
       replacement: { type: str, default: "" },
@@ -356,8 +376,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.split",
     version: 1,
     mode: "pure",
-    label: "Split {text} by {separator}",
+    label: "{text} split at {separator}",
     category: "std.text",
+    description: "A list of the pieces.",
     inputs: { text: { type: str, required: true }, separator: { type: str, default: "," } },
     outputs: { parts: { type: List(str) } },
     run: ({ inputs }) => ({ parts: inputs.text.split(inputs.separator) }),
@@ -366,9 +387,8 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.trim",
     version: 1,
     mode: "pure",
-    label: "Trim {text}",
+    label: "{text} without spaces around it",
     category: "std.text",
-    description: "Removes whitespace from both ends.",
     inputs: { text: { type: str, required: true } },
     outputs: { text: { type: str } },
     run: ({ inputs }) => ({ text: inputs.text.trim() }),
@@ -377,7 +397,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.upperCase",
     version: 1,
     mode: "pure",
-    label: "Uppercase {text}",
+    label: "{text} in capitals",
     category: "std.text",
     inputs: { text: { type: str, required: true } },
     outputs: { text: { type: str } },
@@ -387,7 +407,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.lowerCase",
     version: 1,
     mode: "pure",
-    label: "Lowercase {text}",
+    label: "{text} in small letters",
     category: "std.text",
     inputs: { text: { type: str, required: true } },
     outputs: { text: { type: str } },
@@ -399,7 +419,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "Letter {index} of {text}",
     category: "std.text",
-    description: "Counts from 0. Faults when there's no letter at index.",
+    description: "The first letter is 0. Asking for one that isn't there stops the run.",
     inputs: { index: { type: num, required: true }, text: { type: str, required: true } },
     outputs: { letter: { type: str } },
     run: ({ inputs }) => ({ letter: nth([...inputs.text], inputs.index) }),
@@ -409,19 +429,21 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     version: 1,
     mode: "pure",
     label: "Count of {list}",
+    property: true,
     category: "std.lists",
+    description: "How many items a list has.",
     typeParams: [{ name: "T" }],
     inputs: { list: { type: List(T), required: true } },
-    outputs: { length: { type: num } },
+    outputs: { length: { type: num, label: "count" } },
     run: ({ inputs }) => ({ length: inputs.list.length }),
   })
   .node({
     type: "std.append",
     version: 1,
     mode: "pure",
-    label: "Append",
+    label: "{list} with {item} added",
     category: "std.lists",
-    description: "A new List with item added at the end; the input is unchanged.",
+    description: "A new list, with the item at the end.",
     typeParams: [{ name: "T" }],
     inputs: { list: { type: List(T), required: true }, item: { type: T, required: true } },
     outputs: { list: { type: List(T) } },
@@ -431,8 +453,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.flatten",
     version: 1,
     mode: "pure",
-    label: "Flatten",
+    label: "All items of {list}",
     category: "std.lists",
+    description: "Makes one list out of a list of lists.",
     typeParams: [{ name: "T" }],
     inputs: { list: { type: List(List(T)), required: true } },
     outputs: { list: { type: List(T) } },
@@ -444,7 +467,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "First of {list}",
     category: "std.lists",
-    description: "Faults when the list is empty.",
+    description: "An empty list stops the run.",
     typeParams: [{ name: "T" }],
     inputs: { list: { type: List(T), required: true } },
     outputs: { item: { type: T } },
@@ -456,7 +479,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "Last of {list}",
     category: "std.lists",
-    description: "Faults when the list is empty.",
+    description: "An empty list stops the run.",
     typeParams: [{ name: "T" }],
     inputs: { list: { type: List(T), required: true } },
     outputs: { item: { type: T } },
@@ -468,7 +491,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     mode: "pure",
     label: "Item {index} of {list}",
     category: "std.lists",
-    description: "Counts from 0. Faults when there's no item at index.",
+    description: "The first item is 0. Asking for one that isn't there stops the run.",
     typeParams: [{ name: "T" }],
     inputs: { index: { type: num, required: true }, list: { type: List(T), required: true } },
     outputs: { item: { type: T } },
@@ -478,9 +501,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.sort",
     version: 1,
     mode: "pure",
-    label: "Sort {list}",
+    label: "{list} in order",
     category: "std.lists",
-    description: "A new List: numbers first, smallest first, then text alphabetically.",
+    description: "Numbers from small to large, then text from A to Z.",
     typeParams: [{ name: "T" }],
     inputs: {
       list: { type: List(T), required: true },
@@ -495,9 +518,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.unique",
     version: 1,
     mode: "pure",
-    label: "Unique items of {list}",
+    label: "{list} without repeats",
     category: "std.lists",
-    description: "A new List without repeats, keeping each item's first occurrence.",
+    description: "Keeps the first of each.",
     typeParams: [{ name: "T" }],
     inputs: { list: { type: List(T), required: true } },
     outputs: { list: { type: List(T) } },
@@ -521,12 +544,12 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.filter",
     version: 1,
     mode: "exec",
-    label: "Keep items of {list} where {keep}",
+    label: "Keep the items of {list} where {keep}",
     category: "std.lists",
-    description:
-      "Works out keep once per item, where it can read item and index, then continues on then with the kept items as list.",
+    description: "A new list with only the items for which the condition is so.",
     typeParams: [{ name: "T" }],
     exec: { out: ["then"] },
+    scopes: { keep: ["item", "index"] },
     inputs: { list: { type: List(T), required: true }, keep: { type: bool, required: true } },
     outputs: { item: { type: T }, index: { type: num }, list: { type: List(T) } },
     async run(ctx) {
@@ -542,12 +565,12 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.map",
     version: 1,
     mode: "exec",
-    label: "Map {list} to {value}",
+    label: "Turn each item of {list} into {value}",
     category: "std.lists",
-    description:
-      "Works out value once per item, where it can read item and index, then continues on then with the results as list.",
+    description: "A new list, with something made from every item.",
     typeParams: [{ name: "T" }, { name: "U" }],
     exec: { out: ["then"] },
+    scopes: { value: ["item", "index"] },
     inputs: { list: { type: List(T), required: true }, value: { type: U, required: true } },
     outputs: { item: { type: T }, index: { type: num }, list: { type: List(U) } },
     async run(ctx) {
@@ -563,10 +586,12 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.dictGet",
     version: 1,
     mode: "exec",
-    label: "Get",
+    label: "Look up {key} in {dict}",
     category: "std.dictionaries",
+    description: "Goes one way when the name is there, another when it isn't.",
     typeParams: [{ name: "K" }, { name: "V" }],
     exec: { out: ["found", "missing"] },
+    scopes: { found: ["value"] },
     inputs: { dict: { type: Dict, required: true }, key: { type: K, required: true } },
     outputs: { value: { type: V } },
     async run(ctx) {
@@ -580,9 +605,9 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.dictSet",
     version: 1,
     mode: "pure",
-    label: "Set",
+    label: "{dict} with {key} set to {value}",
     category: "std.dictionaries",
-    description: "A new Dictionary with key set to value; the input is unchanged.",
+    description: "A new dictionary; the old one stays as it is.",
     typeParams: [{ name: "K" }, { name: "V" }],
     inputs: {
       dict: { type: Dict, required: true },
@@ -596,7 +621,7 @@ export const std: Language<object> = defineLanguage({ id: "std", version: 1 })
     type: "std.dictKeys",
     version: 1,
     mode: "pure",
-    label: "Keys",
+    label: "Names in {dict}",
     category: "std.dictionaries",
     typeParams: [{ name: "K" }, { name: "V" }],
     inputs: { dict: { type: Dict, required: true } },

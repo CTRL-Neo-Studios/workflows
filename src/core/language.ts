@@ -258,6 +258,9 @@ export class LanguageBuilder<E extends object, V = {}> {
       nodeManifests.push(manifest);
       nodes.set(def.type, { ...(run && { run }), ...(nodeMigrate && { migrate: nodeMigrate }) });
     }
+    const own = this.#conversions.map(({ from, to }) => ({ from, to }));
+    if (new Set(own.map((c) => conversionKey(c.from, c.to))).size < own.length)
+      throw new Error("Duplicate conversion");
     for (const { from, to, convert } of this.#conversions)
       conversions.set(conversionKey(from, to), convert);
 
@@ -265,9 +268,14 @@ export class LanguageBuilder<E extends object, V = {}> {
       manifest: 1,
       language: { id, version },
       types: [...include.flatMap((l) => l.manifest.types), ...this.#types],
+      // A language's own conversion takes the place of an included one.
       conversions: [
-        ...include.flatMap((l) => l.manifest.conversions),
-        ...this.#conversions.map(({ from, to }) => ({ from, to })),
+        ...new Map(
+          [...include.flatMap((l) => l.manifest.conversions), ...own].map((c) => [
+            conversionKey(c.from, c.to),
+            c,
+          ]),
+        ).values(),
       ],
       capabilities: [...include.flatMap((l) => l.manifest.capabilities), ...this.#capabilities],
       categories: [...include.flatMap((l) => l.manifest.categories ?? []), ...this.#categories],

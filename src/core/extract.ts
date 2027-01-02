@@ -124,14 +124,17 @@ export function extractFunction(
   };
   out.program.functions.push(decl);
 
+  // Where the nodes have places, so do the ones made here; else all are laid out.
   const spots = moved.flatMap((n) => out.view.positions[n.id] ?? []);
-  const [left, top, right] = spots.length
-    ? [
-        Math.min(...spots.map((p) => p.x)),
-        Math.min(...spots.map((p) => p.y)),
-        Math.max(...spots.map((p) => p.x)),
-      ]
-    : [0, 0, 0];
+  const placed = spots.length === moved.length;
+  const [left, top, right] =
+    placed && spots.length
+      ? [
+          Math.min(...spots.map((p) => p.x)),
+          Math.min(...spots.map((p) => p.y)),
+          Math.max(...spots.map((p) => p.x)),
+        ]
+      : [0, 0, 0];
   // Ids are counted from before the move: while nodes and wires are in transit, `nextId` wouldn't see them.
   let nodeNo = Number(nextId(out, "n").slice(1));
   let edgeNo = Number(nextId(out, "e").slice(1));
@@ -149,10 +152,10 @@ export function extractFunction(
   G.nodes = G.nodes.filter((n) => !sel.has(n.id));
   G.nodes.splice(first, 0, call);
   G.edges = kept;
-  out.view.positions[call.id] = { x: left, y: top };
+  if (placed) out.view.positions[call.id] = { x: left, y: top };
   const entry: NodeInstance = { id: newNode(), type: "core.entry", version: 1 };
   body.nodes.push(entry, ...moved);
-  out.view.positions[entry.id] = { x: left - 260, y: top };
+  if (placed) out.view.positions[entry.id] = { x: left - 260, y: top };
   const wire = (graph: Graph, from: PortRef, to: PortRef): void => {
     graph.edges.push({ id: `e${edgeNo++}`, from, to });
   };
@@ -235,7 +238,7 @@ export function extractFunction(
       ...(exit !== undefined && { ref: exit }),
     };
     body.nodes.push(ret);
-    out.view.positions[ret.id] = { x: right + 260, y: top + i * 160 };
+    if (placed) out.view.positions[ret.id] = { x: right + 260, y: top + i * 160 };
     if (from) wire(body, from, { node: ret.id, port: "exec" });
     for (const [source, port] of returned) wire(body, source, { node: ret.id, port });
   }

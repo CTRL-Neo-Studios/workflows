@@ -1,6 +1,5 @@
 <script setup lang="ts">
 import UButton from "@nuxt/ui/components/Button.vue";
-import UInput from "@nuxt/ui/components/Input.vue";
 import { computed, ref } from "vue";
 import { isGround } from "../core";
 import type { WidgetSlotProps, WorkflowEditor } from "./editor";
@@ -36,32 +35,37 @@ function remove(): void {
 </script>
 
 <template>
-  <div v-if="decl" class="grid grid-cols-[auto_1fr] items-center gap-x-3 gap-y-2">
-    <span class="text-xs text-muted">{{ m.name }}</span>
-    <UInput
-      size="xs"
-      :model-value="decl.name"
-      @update:model-value="editor.updateVariable(id, { name: String($event) })"
-    />
-    <span class="text-xs text-muted">{{ m.type }}</span>
-    <WorkflowTypeSelect
-      :editor="editor"
-      :model-value="decl.type"
-      @update:model-value="editor.updateVariable(id, { type: $event })"
-    />
+  <div v-if="decl" class="wf-form">
+    <span>{{ m.name }}</span>
+    <div>
+      <input
+        class="wf-field"
+        :aria-label="m.name"
+        :value="decl.name"
+        @input="editor.updateVariable(id, { name: ($event.target as HTMLInputElement).value })"
+      />
+    </div>
+    <span>{{ m.type }}</span>
+    <div>
+      <WorkflowTypeSelect
+        :editor="editor"
+        :model-value="decl.type"
+        @update:model-value="editor.updateVariable(id, { type: $event })"
+      />
+    </div>
     <template v-if="widget?.schema">
-      <span class="text-xs text-muted">{{ m.defaultLabel }}</span>
+      <span>{{ m.defaultLabel }}</span>
       <div><WorkflowWidget v-bind="widget" /></div>
     </template>
-    <p v-if="confirming" class="col-span-2 text-xs text-error">{{ m.usedBy(uses) }}</p>
     <UButton
-      class="col-span-2 justify-self-start"
-      color="error"
-      variant="soft"
-      size="xs"
+      class="col-span-2 justify-self-end"
+      :color="confirming ? 'error' : 'neutral'"
+      variant="ghost"
+      size="sm"
       icon="i-lucide-trash-2"
       :label="confirming ? m.deleteAnyway : m.delete"
       @click="remove"
     />
+    <p v-if="confirming" class="wf-help" data-fault role="alert">{{ m.usedBy(uses) }}</p>
   </div>
 </template>

@@ -15,6 +15,7 @@ import {
   extractFunction,
   isGround,
   labelText,
+  layoutGraph,
   nextId,
   parseLabel,
   TypeTable,
@@ -36,19 +37,21 @@ import {
   type NodePorts,
   type PortRef,
   type SchemaTemplate,
+  type Size,
   type TraceEvent,
   type TypeTerm,
   type VariableDecl,
 } from "../core";
 import { defaultMessages, type WorkflowMessages } from "./messages";
-import { MODE_STYLES, paletteColor } from "./theme";
+import { useSteps, type StepsEditor } from "./steps";
+import { formatValue, MODE_ICONS, paletteColor } from "./theme";
 
 export interface XY {
   x: number;
   y: number;
 }
 
-/** Fields a palette entry may preset on a new node. */
+/** Fields an entry may preset on a new node. */
 export type NodeInit = Partial<Pick<NodeInstance, "ref" | "literals" | "typeArgs" | "variadic">>;
 
 export interface NodeTrace {
@@ -57,13 +60,19 @@ export interface NodeTrace {
   fault?: Fault;
   /** Last value of each output port; needs `trace: 'values'`. */
   values: Map<string, unknown>;
+  /** The exec output it last went on through. */
+  exit?: string;
+  /** Times it ran one of its exec outputs itself: a loop's items. */
+  fires: number;
 }
 
-export interface WorkflowEditor {
+export interface WorkflowEditor extends StepsEditor {
   readonly manifest: LanguageManifest;
   readonly types: TypeTable;
   /** The document being edited, deeply reactive. Edit it through the methods so ids and edges stay consistent. */
   readonly document: Ref<DocumentV1>;
+  /** Changes the document in place. Repeats with the same `key` under 500 ms apart are one undo step. */
+  edit(change: (doc: DocumentV1) => void, key?: string): void;
   /** `'main'` or a function id: the graph the canvas shows and new nodes go into. */
   readonly graphId: Ref<string>;
   readonly graph: ComputedRef<Graph>;
@@ -127,14 +136,21 @@ export interface WorkflowEditor {
   readonly messages: ComputedRef<WorkflowMessages>;
   /** What can be added to the current graph: language nodes, plus the core nodes that fit it. */
   readonly entries: ComputedRef<PaletteEntry[]>;
-  /** The categories `entries` use, in palette order: the language's, then Variables and My Blocks, then namespaces. */
+  /** The categories `entries` use, in order: the language's, then Variables and My Blocks, then namespaces. */
   readonly categories: ComputedRef<CategoryView[]>;
   /** How nodes of `type` are drawn: category, color and icon. */
   look(type: string): NodeLook;
+  /** A value as short text, as the host says it (the `show` option), e.g. a path by its file's name. */
+  show(value: unknown, type: TypeTerm | undefined): string;
   /** A node's title as plain text: its label, or Entry / Return for a block's own nodes. */
   title(node: string): string;
   /** The selected nodes of the current graph, kept by the canvas. */
   readonly selection: Ref<string[]>;
+  /** How big the nodes are drawn, kept by the canvas; a size that isn't known is guessed. */
+  readonly sizes: Ref<Record<string, Size>>;
+  size(node: string): Size;
+  /** Where each node of the current graph is shown: its own position, or one laid out by what it does. */
+  readonly places: ComputedRef<Record<string, XY>>;
   /** Moves several nodes, groups or comments as one edit, e.g. after aligning them. */
   moveNodes(positions: Record<string, XY>): void;
   /** Props for the literal editor of one input; `undefined` when the node has no such input. */
@@ -157,6 +173,8 @@ export interface WorkflowEditor {
   duplicate(ids: Iterable<string>): string[];
   /** Copies to the system clipboard, and to an in-app fallback for when the clipboard can't be read back. */
   copyToClipboard(ids: Iterable<string>): Promise<void>;
+  /** The clipboard's clip, else the last copy made in this app. */
+  readClip(): Promise<NodeClip | undefined>;
   /** Pastes the clipboard if it holds a clip, else the last copy made in this app. */
   pasteFromClipboard(at?: XY): Promise<string[]>;
 
@@ -244,6 +262,10 @@ export interface VariablePatch {
 export interface EditorOptions {
   /** Overrides for the built-in UI strings, e.g. a translation. */
   messages?: MaybeRefOrGetter<Partial<WorkflowMessages> | undefined>;
+  /** How a value of a type is said, typed in or from a run; `undefined` leaves it to the editor. */
+  show?: (value: unknown, type: TypeTerm | undefined) => string | undefined;
+  /** How an error that a step threw is said; `undefined` leaves it as it is. */
+  problem?: (message: string) => string | undefined;
   /** Defaults to `navigator.clipboard`. */
   clipboard?: { read(): Promise<string>; write(text: string): Promise<void> };
 }
@@ -261,9 +283,18 @@ export interface NodeClip {
   nodes: NodeInstance[];
   edges: EdgeInstance[];
   positions: Record<string, XY>;
+  /** The editor it was copied in, and the wires that brought values from nodes that weren't: kept when pasted there. */
+  origin?: string;
+  given?: EdgeInstance[];
 }
 
-/** One thing the palette or quick-add can add. */
+/** A piece of a label, as plain text; `input` for the name of one that's filled in later. */
+export interface Word {
+  text: string;
+  input?: boolean;
+}
+
+/** One thing a list of steps can add. */
 export interface PaletteEntry {
   key: string;
   type: string;
@@ -271,6 +302,8 @@ export interface PaletteEntry {
   label: string;
   /** The label split at its inputs, for showing them as slots. */
   parts: LabelPart[];
+  /** The same, as plain text. */
+  words?: Word[];
   mode: NodeMode;
   /** A `CategoryView` id. */
   category: string;
@@ -283,7 +316,7 @@ export interface PaletteEntry {
   init?: NodeInit;
 }
 
-/** A palette section. `color` is CSS (palette names resolved); none means neutral. */
+/** A section of `entries`. `color` is CSS (palette names resolved); none means neutral. */
 export interface CategoryView {
   id: string;
   label: string;
@@ -506,9 +539,6 @@ export const handleId = (kind: "exec" | "data", port: string): string => `${kind
 export const portOf = (handle: string | null | undefined): string =>
   handle?.replace(/^\w+:/, "") ?? "";
 
-/** Drag-and-drop payload type from `WorkflowPalette` to `WorkflowCanvas`: JSON `{ type, init? }`. */
-export const PALETTE_MIME = "application/x-workflow-node";
-
 /** Props of `WorkflowCanvas`'s `#widget` slot: one unwired data input. */
 export interface WidgetSlotProps {
   node: string;
@@ -520,6 +550,8 @@ export interface WidgetSlotProps {
   value: Json | undefined;
   /** The port's default, for a placeholder. */
   fallback: Json | undefined;
+  /** `menu`: shown on its own, to pick one value, rather than as a field in a sentence. */
+  where?: "menu";
   /** `undefined` removes the literal. */
   update: (value: Json | undefined) => void;
   /** The editor's strings, for the widget's own labels. */
@@ -581,7 +613,7 @@ export function useWorkflowEditor(
     const taken = new Set<string>();
     const at = (id: string): NodeTrace => {
       let n = nodes.get(id);
-      if (!n) nodes.set(id, (n = { runs: 0, values: new Map() }));
+      if (!n) nodes.set(id, (n = { runs: 0, fires: 0, values: new Map() }));
       return n;
     };
     const outOf = new Map<string, string[]>();
@@ -595,6 +627,8 @@ export function useWorkflowEditor(
       if (ev.t === "enter") at(ev.node).runs++;
       else if (ev.t === "fault") at(ev.node).fault = ev.fault;
       else if (ev.t === "value") at(ev.node).values.set(ev.port, ev.value);
+      else if (ev.t === "fire") at(ev.node).fires++;
+      else if (ev.port !== undefined) at(ev.node).exit = ev.port;
       const port = ev.t === "exit" || ev.t === "fire" || ev.t === "value" ? ev.port : undefined;
       if (port !== undefined) for (const id of outOf.get(`${ev.node}.${port}`) ?? []) taken.add(id);
     }
@@ -733,7 +767,7 @@ export function useWorkflowEditor(
     return {
       category,
       color,
-      icon: n?.icon ?? category.icon ?? MODE_STYLES[n?.mode ?? "exec"].icon,
+      icon: n?.icon ?? category.icon ?? MODE_ICONS[n?.mode ?? "exec"],
     };
   };
 
@@ -764,6 +798,9 @@ export function useWorkflowEditor(
         type: n.type,
         label: labelText(n),
         parts: parseLabel(n.label),
+        words: parseLabel(n.label).map((p) =>
+          "text" in p ? p : { text: n.inputs?.[p.input]?.label ?? p.input, input: true },
+        ),
         mode: n.mode,
         description: n.description,
         requires: n.requires ?? [],
@@ -864,7 +901,34 @@ export function useWorkflowEditor(
     if (!doc.program.functions.some((f) => f.id === graphId.value)) graphId.value = "main";
   };
 
+  // Nodes without a position of their own are laid out. Once one is placed by hand, the others stay where they are.
+  const sizes = ref<Record<string, Size>>({});
+  const size = (id: string): Size => {
+    const known = sizes.value[id];
+    if (known) return known;
+    const p = analysis.value.ports(id);
+    const rows = Math.max(p?.inputs.length ?? 0, p?.outputs.length ?? 0);
+    return {
+      width: p ? Math.min(340, 120 + labelText(p.manifest).length * 7) : 160,
+      height: 46 + rows * 20,
+    };
+  };
+  const places = computed<Record<string, XY>>(() => {
+    const own = document.value.view.positions;
+    const { nodes } = graph.value;
+    const keep = Object.fromEntries(nodes.flatMap((n) => (own[n.id] ? [[n.id, own[n.id]!]] : [])));
+    return Object.keys(keep).length === nodes.length
+      ? keep
+      : layoutGraph(document.value, analysis.value, graphId.value, size, keep);
+  });
+  const hold = (): void => {
+    const own = document.value.view.positions;
+    const now = places.value;
+    for (const n of graph.value.nodes) own[n.id] ??= { ...now[n.id]! };
+  };
+
   const addNode = (type: string, at?: XY, init: NodeInit = {}): string => {
+    hold();
     const doc = document.value;
     const id = nextId(doc, "n");
     // Stagger nodes added without a position, so repeated clicks don't stack them exactly.
@@ -888,7 +952,10 @@ export function useWorkflowEditor(
   const moveTo = (id: string, at: XY): void => {
     const f = frameOf(id);
     if (f) Object.assign(f, { x: at.x, y: at.y });
-    else document.value.view.positions[id] = { x: at.x, y: at.y };
+    else {
+      hold();
+      document.value.view.positions[id] = { x: at.x, y: at.y };
+    }
   };
   const removeNodes = (ids: Iterable<string>): void => {
     const gone = new Set(ids);
@@ -957,31 +1024,38 @@ export function useWorkflowEditor(
     }
   };
 
+  const origin = Math.random().toString(36).slice(2);
   const copy = (ids: Iterable<string>): NodeClip | undefined => {
     const wanted = new Set(ids);
     const g = graph.value;
     const nodes = g.nodes.filter((n) => wanted.has(n.id));
     if (!nodes.length) return undefined;
     const kept = new Set(nodes.map((n) => n.id));
-    const positions = document.value.view.positions;
+    const at = places.value;
     return clone({
       format: "workflow-nodes",
       language: document.value.language.id,
       nodes,
       edges: g.edges.filter((e) => kept.has(e.from.node) && kept.has(e.to.node)),
-      positions: Object.fromEntries(nodes.map((n) => [n.id, positions[n.id] ?? { x: 0, y: 0 }])),
+      origin,
+      given: g.edges.filter(
+        (e) => !kept.has(e.from.node) && kept.has(e.to.node) && !isExecEdge(analysis.value, e),
+      ),
+      positions: Object.fromEntries(nodes.map((n) => [n.id, at[n.id]!])),
     });
   };
 
   const paste = (clip: NodeClip, at?: XY): string[] => {
     const doc = document.value;
     if (clip.language !== doc.language.id || !clip.nodes.length) return [];
+    hold();
     const where = (id: string): XY => clip.positions[id] ?? { x: 0, y: 0 };
     const xs = clip.nodes.map((n) => where(n.id));
     const shift = at
       ? { x: at.x - Math.min(...xs.map((p) => p.x)), y: at.y - Math.min(...xs.map((p) => p.y)) }
       : { x: 32, y: 32 };
     const g = graph.value;
+    const there = new Set(clip.origin === origin ? g.nodes.map((n) => n.id) : []);
     const ids = new Map<string, string>();
     for (const n of clip.nodes) {
       const id = nextId(doc, "n");
@@ -999,8 +1073,9 @@ export function useWorkflowEditor(
       const p = where(n.id);
       doc.view.positions[id] = { x: p.x + shift.x, y: p.y + shift.y };
     }
-    for (const e of clip.edges) {
-      const from = ids.get(e.from.node);
+    const given = (clip.given ?? []).filter((e) => there.has(e.from.node));
+    for (const e of [...clip.edges, ...given]) {
+      const from = ids.get(e.from.node) ?? (there.has(e.from.node) ? e.from.node : undefined);
       const to = ids.get(e.to.node);
       if (from && to)
         g.edges.push({
@@ -1016,6 +1091,17 @@ export function useWorkflowEditor(
   const clipboard =
     options.clipboard ??
     (nav && { read: () => nav.readText(), write: (text: string) => nav.writeText(text) });
+
+  const readClip = async (): Promise<NodeClip | undefined> => {
+    let clip = lastClip;
+    // A readable clipboard holding something else wins over the fallback: the user copied that since. A
+    // browser asking for permission can take a while to answer, so the fallback is used after half a second.
+    if (clipboard) {
+      const late = new Promise<NodeClip | undefined>((r) => setTimeout(() => r(lastClip), 500));
+      clip = await Promise.race([clipboard.read().then(parseClip, () => lastClip), late]);
+    }
+    return clip;
+  };
 
   const fit = (
     type: string,
@@ -1050,10 +1136,40 @@ export function useWorkflowEditor(
     return chosen;
   };
 
-  return {
+  // A list by its items, a dictionary by its names and values.
+  const show = (value: unknown, type: TypeTerm | undefined): string => {
+    const said = options.show?.(value, type);
+    if (said !== undefined) return said;
+    const args = type?.kind === "con" ? type.args : undefined;
+    if (typeof value === "string") return value;
+    if (value === undefined || value === null) return "—";
+    if (typeof value === "boolean") return value ? messages.value.yes : messages.value.no;
+    if (Array.isArray(value))
+      return (
+        value
+          .slice(0, 20)
+          .map((v) => show(v, args?.[0]))
+          .join(", ") || "—"
+      );
+    if (value instanceof Map)
+      return (
+        [...value]
+          .slice(0, 20)
+          .map(([k, v]) => `${show(k, args?.[0])}: ${show(v, args?.[1])}`)
+          .join(", ") || "—"
+      );
+    return formatValue(value, 80);
+  };
+
+  const base: Omit<WorkflowEditor, keyof StepsEditor> = {
     manifest,
     types,
     document,
+    edit(change, name) {
+      change(document.value);
+      editKey = name;
+    },
+    show,
     graphId,
     graph,
     analysis,
@@ -1079,6 +1195,9 @@ export function useWorkflowEditor(
     categories,
     look,
     selection,
+    sizes,
+    size,
+    places,
     moveNodes(positions) {
       for (const [id, at] of Object.entries(positions)) moveTo(id, at);
     },
@@ -1128,14 +1247,9 @@ export function useWorkflowEditor(
       lastClip = clip;
       await clipboard?.write(JSON.stringify(clip)).catch(() => undefined);
     },
+    readClip,
     async pasteFromClipboard(at) {
-      let clip = lastClip;
-      // A readable clipboard holding something else wins over the fallback: the user copied that since. A
-      // browser asking for permission can take a while to answer, so the fallback is used after half a second.
-      if (clipboard) {
-        const late = new Promise<NodeClip | undefined>((r) => setTimeout(() => r(lastClip), 500));
-        clip = await Promise.race([clipboard.read().then(parseClip, () => lastClip), late]);
-      }
+      const clip = await readClip();
       return clip ? paste(clip, at) : [];
     },
 
@@ -1297,8 +1411,6 @@ export function useWorkflowEditor(
       const id = nextId(doc, "f");
       const first = Number(nextId(doc, "n").slice(1));
       const [entry, ret] = [`n${first}`, `n${first + 1}`];
-      doc.view.positions[entry] = { x: 0, y: 0 };
-      doc.view.positions[ret] = { x: 360, y: 0 };
       doc.program.functions.push({
         id,
         name: messages.value.blockName(doc.program.functions.length + 1),
@@ -1354,11 +1466,11 @@ export function useWorkflowEditor(
     addPort(fnId, side) {
       const fn = fnById(fnId);
       if (!fn) return "";
-      const base = side === "inputs" ? "input" : side === "outputs" ? "output" : "exit";
+      const word = side === "inputs" ? "input" : side === "outputs" ? "output" : "exit";
       const taken = takenNames(fn, side);
       let k = 1;
-      while (taken.includes(`${base}${k}`)) k++;
-      const name = `${base}${k}`;
+      while (taken.includes(`${word}${k}`)) k++;
+      const name = `${word}${k}`;
       if (side === "exits") fn.exits = [...exitsOf(fn), name];
       else fn[side] = { ...fn[side], [name]: { type: STRING } };
       return name;
@@ -1401,4 +1513,5 @@ export function useWorkflowEditor(
       return { call: r.call };
     },
   };
+  return { ...base, ...useSteps(base, options.problem) };
 }

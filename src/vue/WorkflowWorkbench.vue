@@ -1,102 +1,100 @@
 <script setup lang="ts">
 import type { ContextMenuItem } from "@nuxt/ui";
 import UButton from "@nuxt/ui/components/Button.vue";
-import { computed } from "vue";
+import UIcon from "@nuxt/ui/components/Icon.vue";
+import { computed, nextTick, useTemplateRef, watch } from "vue";
 import type { MenuTarget, WidgetSlotProps, WorkflowEditor } from "./editor";
 import WorkflowCanvas from "./WorkflowCanvas.vue";
-import WorkflowInspector from "./WorkflowInspector.vue";
-import WorkflowPalette from "./WorkflowPalette.vue";
+import WorkflowSteps from "./WorkflowSteps.vue";
+import type { WorkflowView } from "./WorkflowViews.vue";
 
-// The whole editor: a full-bleed canvas with the node library and the inspector as floating cards over it.
-const { editor, menu } = defineProps<{
+// A workflow in both its views, one at a time, and what floats over them: a run that's stopped at a step, and the host's
+// report of the last one.
+const {
+  editor,
+  title,
+  top = 0,
+  menu,
+} = defineProps<{
   editor: WorkflowEditor;
+  /** Above the steps: what the workflow is called. */
+  title?: string | undefined;
+  /** Space the host's own header takes over the top, in px. */
+  top?: number;
   menu?: (target: MenuTarget, items: ContextMenuItem[][]) => ContextMenuItem[][];
 }>();
-const library = defineModel<boolean>("library", { default: true });
-const inspector = defineModel<boolean>("inspector", { default: true });
+const view = defineModel<WorkflowView>("view", { default: "steps" });
 const snap = defineModel<boolean>("snap", { default: false });
 const minimap = defineModel<boolean>("minimap", { default: false });
-defineSlots<{
-  /** Buttons at the top right, beside the inspector's toggle (e.g. Run). */
-  toolbar?(): unknown;
-  /** More content at the bottom of the inspector card (e.g. run results). */
-  inspector?(): unknown;
+const slots = defineSlots<{
   widget?(props: WidgetSlotProps): unknown;
   selection?(props: { nodes: string[] }): unknown;
+  /** At the bottom, over either view: how the last run went. */
+  report?(): unknown;
 }>();
-
 const m = editor.messages;
-// Card widths (w-72, w-80) plus their 0.75rem margin, so the canvas keeps its controls clear of them.
-const insets = computed(() => ({
-  left: library.value ? 300 : 0,
-  right: inspector.value ? 332 : 0,
-}));
-const card =
-  "pointer-events-auto min-h-0 flex-1 overflow-hidden rounded-xl bg-default/95 shadow-lg ring ring-default backdrop-blur";
+
+const reason = computed(() =>
+  "reason" in editor.steps.value ? editor.steps.value.reason : undefined,
+);
+const canvas = computed(() => view.value === "canvas" || !!reason.value);
+const paused = computed(() => editor.pausedAt.value);
+const scroller = useTemplateRef<HTMLElement>("scroller");
+
+async function toCanvas(node?: string): Promise<void> {
+  view.value = "canvas";
+  await nextTick();
+  if (node) editor.focus(node);
+}
+function resume(): void {
+  editor.stepping.value = false;
+  editor.step();
+}
+watch(editor.graphId, () => scroller.value?.scrollTo({ top: 0 }));
 </script>
 
 <template>
-  <div class="relative size-full overflow-hidden">
+  <div class="wf-workbench" :style="{ '--wf-top': `${top}px` }">
     <WorkflowCanvas
+      v-if="canvas"
       v-model:snap="snap"
       v-model:minimap="minimap"
-      class="absolute inset-0"
       :editor="editor"
       :menu="menu"
-      :insets="insets"
+      :top="top"
     >
-      <template v-if="$slots.widget" #widget="w"><slot name="widget" v-bind="w" /></template>
-      <template v-if="$slots.selection" #selection="s"
+      <template v-if="slots.widget" #widget="w"><slot name="widget" v-bind="w" /></template>
+      <template v-if="slots.selection" #selection="s"
         ><slot name="selection" v-bind="s"
       /></template>
+      <template v-if="reason" #notice>{{ m.onlyCanvas[reason] }}</template>
     </WorkflowCanvas>
-
-    <div
-      class="pointer-events-none absolute inset-y-3 left-3 z-10 flex w-72 flex-col gap-2"
-      data-flow
-      data-flow-from="left"
-    >
-      <div class="pointer-events-auto self-start">
-        <UButton
-          :color="library ? 'primary' : 'neutral'"
-          :variant="library ? 'soft' : 'outline'"
-          size="sm"
-          icon="i-lucide-panel-left"
-          :label="m.library"
-          :aria-pressed="library"
-          :class="['shadow-sm', !library && 'bg-default']"
-          @click="library = !library"
-        />
-      </div>
-      <div v-if="library" :class="card">
-        <WorkflowPalette :editor="editor" />
-      </div>
+    <div v-else ref="scroller" class="wf-scroll">
+      <WorkflowSteps :editor="editor" :title="title" @canvas="toCanvas">
+        <template v-if="slots.widget" #widget="w"><slot name="widget" v-bind="w" /></template>
+      </WorkflowSteps>
     </div>
-
-    <div
-      class="pointer-events-none absolute inset-y-3 right-3 z-10 flex w-80 flex-col gap-2"
-      data-flow
-      data-flow-from="right"
-    >
-      <div class="pointer-events-auto flex items-center justify-end gap-1.5">
-        <slot name="toolbar" />
+    <div class="wf-floor" :data-canvas="canvas || undefined">
+      <div v-if="paused" class="wf-float wf-paused" role="status">
+        <UIcon name="i-lucide-circle-pause" /><span>{{ m.pausedBefore(editor.said(paused)) }}</span>
         <UButton
-          :color="inspector ? 'primary' : 'neutral'"
-          :variant="inspector ? 'soft' : 'outline'"
+          color="neutral"
+          variant="ghost"
           size="sm"
-          icon="i-lucide-panel-right"
-          :label="m.inspector"
-          :aria-pressed="inspector"
-          :class="['shadow-sm', !inspector && 'bg-default']"
-          @click="inspector = !inspector"
+          icon="i-lucide-step-forward"
+          :label="m.step"
+          @click="editor.step()"
+        />
+        <UButton
+          color="neutral"
+          variant="ghost"
+          size="sm"
+          icon="i-lucide-play"
+          :label="m.resume"
+          @click="resume"
         />
       </div>
-      <div v-if="inspector" :class="[card, 'overflow-y-auto']">
-        <WorkflowInspector :editor="editor">
-          <template v-if="$slots.widget" #widget="w"><slot name="widget" v-bind="w" /></template>
-        </WorkflowInspector>
-        <slot name="inspector" />
-      </div>
+      <slot name="report" />
     </div>
   </div>
 </template>

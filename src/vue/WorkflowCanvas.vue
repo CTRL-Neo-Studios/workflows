@@ -1,11 +1,10 @@
 <script setup lang="ts">
 import type { ContextMenuItem } from "@nuxt/ui";
-import UBadge from "@nuxt/ui/components/Badge.vue";
 import UButton from "@nuxt/ui/components/Button.vue";
 import UContextMenu from "@nuxt/ui/components/ContextMenu.vue";
 import UDropdownMenu from "@nuxt/ui/components/DropdownMenu.vue";
-import UFieldGroup from "@nuxt/ui/components/FieldGroup.vue";
 import UIcon from "@nuxt/ui/components/Icon.vue";
+import UPopover from "@nuxt/ui/components/Popover.vue";
 import {
   ConnectionMode,
   SelectionMode,
@@ -36,11 +35,9 @@ import {
   arrange,
   CANVAS,
   handleId,
-  PALETTE_MIME,
   portOf,
   type ArrangeOp,
   type MenuTarget,
-  type NodeInit,
   type NodeSlotProps,
   type PaletteEntry,
   type PortEnd,
@@ -48,29 +45,31 @@ import {
   type WorkflowEditor,
   type XY,
 } from "./editor";
-import type { Frame } from "../core";
+import { t as t_, type Frame } from "../core";
 import { useCanvasMotion } from "./motion";
-import { typeColor } from "./theme";
+import { PAGE } from "./page";
+import { typeColor, typeName } from "./theme";
 import WorkflowFrame from "./WorkflowFrame.vue";
 import WorkflowMinimap from "./WorkflowMinimap.vue";
 import WorkflowNode from "./WorkflowNode.vue";
-import WorkflowQuickAdd from "./WorkflowQuickAdd.vue";
+import WorkflowSignature from "./WorkflowSignature.vue";
+import WorkflowStepMenu from "./WorkflowStepMenu.vue";
 
 const {
   editor,
   menu,
-  insets = {},
+  top = 0,
 } = defineProps<{
   editor: WorkflowEditor;
   /** Adjusts a context menu before it opens: add, remove or reorder its item groups. */
   menu?: ((target: MenuTarget, items: ContextMenuItem[][]) => ContextMenuItem[][]) | undefined;
-  /** Space covered by panels over the canvas's edges, in px; the canvas's own controls stay clear of it. */
-  insets?: { left?: number; right?: number };
+  /** Space something of the host's takes over the top, in px; the canvas's own controls stay clear of it. */
+  top?: number;
 }>();
 /** Snap nodes to the dot grid while dragging them. */
 const snap = defineModel<boolean>("snap", { default: false });
 const minimap = defineModel<boolean>("minimap", { default: false });
-defineSlots<{
+const slots = defineSlots<{
   /**
    * Replaces a whole node; render `WorkflowNode` inside it to keep the default body. That `WorkflowNode` takes
    * its own `#widget` slot: the canvas's `#widget` reaches only the nodes the canvas renders.
@@ -80,11 +79,14 @@ defineSlots<{
   widget?(props: WidgetSlotProps): unknown;
   /** Extra buttons in the bar shown while several nodes are selected. */
   selection?(props: { nodes: string[] }): unknown;
+  /** A line at the top, e.g. why this isn't shown as steps. */
+  notice?(): unknown;
 }>();
 
 const m = editor.messages;
 const hint = ref<string>();
 provide(CANVAS, { editor, hint });
+provide(PAGE, { editor, widget: slots.widget as never, canvas: true, lit: ref<string>() });
 
 const flowId = useId();
 const {
@@ -107,12 +109,16 @@ const {
 const doc = editor.document;
 // Decided once: fitting later, when the first node of an empty document appears, would zoom onto that node.
 let fitOnInit = !doc.value.view.viewport && editor.graph.value.nodes.length > 0;
-function onNodesInitialized(): void {
-  if (fitOnInit) void fit({ duration: 0 });
+async function onNodesInitialized(): Promise<void> {
+  measure();
+  if (!fitOnInit) return;
   fitOnInit = false;
+  await nextTick();
+  await fit({ duration: 0 });
 }
 
-/** Fits nodes (all by default) into the part of the canvas that panels don't cover. */
+/** Fits nodes (all by default) between the header and the bar. Not remembered: it's how a file without a view opens. */
+let fitting = false;
 async function fit({
   ids,
   maxZoom = 1,
@@ -120,21 +126,90 @@ async function fit({
 }: { ids?: string[]; maxZoom?: number; duration?: number } = {}): Promise<void> {
   const shown = ids ? ids.flatMap((id) => findNode(id) ?? []) : getNodes.value;
   if (!shown.length) return;
-  const box = getRectOfNodes(shown);
-  const margin = 48;
-  const left = (insets.left ?? 0) + margin;
+  const boxes = shown.map((n) => ({
+    ...(places.value[n.id] ?? n.position),
+    width: n.dimensions.width,
+    height: n.dimensions.height,
+  }));
+  const x = Math.min(...boxes.map((b) => b.x));
+  const y = Math.min(...boxes.map((b) => b.y));
+  const box = {
+    x,
+    y,
+    width: Math.max(...boxes.map((b) => b.x + b.width)) - x,
+    height: Math.max(...boxes.map((b) => b.y + b.height)) - y,
+  };
+  const margin = 36;
+  const above = top + 20;
   const { width, height } = dimensions.value;
-  const w = Math.max(120, width - left - (insets.right ?? 0) - margin);
-  const h = Math.max(120, height - 2 * margin);
+  const w = Math.max(120, width - 2 * margin);
+  const h = Math.max(120, height - above - 84);
   const zoom = Math.max(0.2, Math.min(maxZoom, w / box.width, h / box.height));
+  fitting = true;
   await setViewport(
     {
-      x: left + (w - box.width * zoom) / 2 - box.x * zoom,
-      y: margin + (h - box.height * zoom) / 2 - box.y * zoom,
+      x: margin + (w - box.width * zoom) / 2 - box.x * zoom,
+      y: above + (h - box.height * zoom) / 2 - box.y * zoom,
       zoom,
     },
     { duration },
   );
+  fitting = false;
+  updateCenter(viewport.value);
+}
+
+// Sizes as drawn, for the layout of nodes without a place of their own. Not while something is typed: cards would move
+// away under it.
+function measure(): void {
+  if (root.value?.contains(document.activeElement) && editable(document.activeElement)) return;
+  const now = { ...editor.sizes.value };
+  let changed = false;
+  for (const n of getNodes.value) {
+    const { width, height } = n.dimensions;
+    const was = now[n.id];
+    if (n.type !== "workflow" || !width || (was?.width === width && was.height === height))
+      continue;
+    now[n.id] = { width, height };
+    changed = true;
+  }
+  if (changed) editor.sizes.value = now;
+}
+const places = editor.places;
+function tidyUp(): void {
+  motion.settle();
+  measure();
+  const ids = editor.graph.value.nodes.map((n) => n.id);
+  const inGroup = editor.groups.value.map((g) => ({
+    id: g.id,
+    members: getNodes.value
+      .filter(
+        (n) =>
+          n.type === "workflow" &&
+          n.position.x >= g.x &&
+          n.position.y >= g.y &&
+          n.position.x + n.dimensions.width <= g.x + g.width &&
+          n.position.y + n.dimensions.height <= g.y + g.height,
+      )
+      .map((n) => n.id),
+  }));
+  editor.edit((d) => {
+    for (const id of ids) delete d.view.positions[id];
+  });
+  // A group goes around the nodes it had.
+  const now = places.value;
+  for (const { id, members } of inGroup) {
+    if (!members.length) continue;
+    const boxes = members.map((n) => ({ ...now[n]!, ...editor.size(n) }));
+    const x = Math.min(...boxes.map((b) => b.x)) - 24;
+    const y = Math.min(...boxes.map((b) => b.y)) - 60;
+    editor.updateFrame(id, {
+      x,
+      y,
+      width: Math.max(...boxes.map((b) => b.x + b.width)) + 24 - x,
+      height: Math.max(...boxes.map((b) => b.y + b.height)) + 24 - y,
+    });
+  }
+  void nextTick(() => fit());
 }
 // Groups first, under everything; then comments; then the program's nodes. Frames aren't selectable, so a
 // selection box never catches one; their headers carry their buttons instead.
@@ -144,7 +219,7 @@ const nodes = computed<Node[]>(() => [
   ...editor.graph.value.nodes.map((n) => ({
     id: n.id,
     type: "workflow",
-    position: { ...(doc.value.view.positions[n.id] ?? { x: 0, y: 0 }) },
+    position: { ...(places.value[n.id] ?? { x: 0, y: 0 }) },
   })),
 ]);
 function frameNode(f: Frame, type: string, zIndex: number): Node {
@@ -319,6 +394,7 @@ function onNodesChange(changes: NodeChange[]): void {
   // Arrow-key nudges: a position with `dragging: false`. A drag ends without a position; see onDragStop.
   for (const c of changes)
     if (c.type === "position" && c.position && !c.dragging) editor.moveNode(c.id, c.position);
+  if (changes.some((c) => c.type === "dimensions")) measure();
 }
 function onEdgesChange(changes: EdgeChange[]): void {
   const gone = changes.flatMap((c) => (c.type === "remove" ? [c.id] : []));
@@ -369,14 +445,12 @@ function onDragStop({ nodes: moved }: NodeDragEvent): void {
   editor.moveNodes(positions);
 }
 
-// The middle of the part panels don't cover.
 function updateCenter(v: ViewportTransform): void {
   const { width, height } = dimensions.value;
-  const left = insets.left ?? 0;
-  const x = left + (width - left - (insets.right ?? 0)) / 2;
-  editor.center.value = { x: (x - v.x) / v.zoom - 80, y: (height / 2 - v.y) / v.zoom - 40 };
+  editor.center.value = { x: (width / 2 - v.x) / v.zoom - 80, y: (height / 2 - v.y) / v.zoom - 40 };
 }
 function onViewport(v: ViewportTransform): void {
+  if (fitting) return;
   doc.value.view.viewport = { x: v.x, y: v.y, zoom: v.zoom };
   updateCenter(v);
 }
@@ -389,13 +463,6 @@ const nodeAt = (screen: XY): XY => {
   const p = flowAt(screen);
   return { x: p.x - 20, y: p.y - 16 };
 };
-
-function onDrop(event: DragEvent): void {
-  const raw = event.dataTransfer?.getData(PALETTE_MIME);
-  if (!raw) return;
-  const { type, init } = JSON.parse(raw) as { type: string; init?: NodeInit };
-  editor.addNode(type, nodeAt({ x: event.clientX, y: event.clientY }), init);
-}
 
 // Quick-add: a node search where it was asked for, optionally wired to existing ports.
 interface Quick {
@@ -416,9 +483,9 @@ const quickStyle = computed(() => {
   const q = quick.value;
   const box = root.value?.getBoundingClientRect();
   if (!q || !box) return {};
-  // Kept inside the canvas: the card is 18rem wide and up to ~24rem tall.
-  const x = Math.min(q.screen.x - box.left, box.width - 296);
-  const y = Math.min(q.screen.y - box.top, box.height - 400);
+  // Kept inside the canvas.
+  const x = Math.min(q.screen.x - box.left, box.width - 428);
+  const y = Math.min(q.screen.y - box.top, box.height - 408);
   return { left: `${Math.max(8, x)}px`, top: `${Math.max(8, y)}px` };
 });
 function openQuick(screen: XY, ends: PortEnd[] = [], replacing?: string): void {
@@ -444,6 +511,42 @@ const here = (): XY => pointer ?? centerScreen();
 function centerScreen(): XY {
   const box = root.value?.getBoundingClientRect();
   return box ? { x: box.left + box.width / 2, y: box.top + box.height / 2 } : { x: 0, y: 0 };
+}
+
+function newVariable(): void {
+  const id = editor.addVariable(editor.graphId.value !== "main");
+  void addHere({ type: "core.set", init: { ref: id }, mode: "exec" });
+}
+async function newBlock(): Promise<void> {
+  const id = editor.addFunction();
+  await addHere({ type: "core.call", init: { ref: id }, mode: "exec" });
+  editor.graphId.value = id;
+}
+// From the bar: to the right of what's selected, or in the middle, and led to by the selected step when it can be.
+const adding = ref(false);
+async function addHere(entry: Pick<PaletteEntry, "type" | "init" | "mode">): Promise<void> {
+  adding.value = false;
+  const [last] = selectedIds.value.slice(-1);
+  const from = last ? findNode(last) : undefined;
+  const on = last ? editor.ports(last)?.execOut : undefined;
+  const at = from && { x: from.position.x + from.dimensions.width + 64, y: from.position.y };
+  const end =
+    last && on?.length === 1
+      ? { node: last, port: on[0]!, side: "out" as const, exec: true }
+      : undefined;
+  const free =
+    end &&
+    !editor.graph.value.edges.some((e) => e.from.node === end.node && e.from.port === end.port);
+  const id =
+    (end &&
+      free &&
+      at &&
+      entry.mode === "exec" &&
+      editor.addWired(entry.type, at, entry.init ?? {}, [end])) ||
+    editor.addNode(entry.type, at, entry.init ?? {});
+  await nextTick();
+  await select([id]);
+  editor.focus(id);
 }
 
 async function paste(screen: XY): Promise<void> {
@@ -484,11 +587,6 @@ const openBlock = (fn: string): void => {
 const block = computed(() =>
   editor.document.value.program.functions.find((f) => f.id === editor.graphId.value),
 );
-const paused = computed(() => editor.pausedAt.value);
-function resumeRun(): void {
-  editor.stepping.value = false;
-  editor.step();
-}
 
 // Typing in a node's fields keeps its own shortcuts and menu.
 const editable = (target: EventTarget | null): boolean =>
@@ -636,6 +734,41 @@ function references(id: string): ContextMenuItem[] {
   }));
 }
 
+/** For a node that takes any kind of value: which kind, when the wires don't say. */
+function kinds(id: string): ContextMenuItem[] {
+  const params = editor.ports(id)?.manifest.typeParams ?? [];
+  const pinned = editor.graph.value.nodes.find((n) => n.id === id)?.typeArgs;
+  const types = [
+    "string",
+    "number",
+    "boolean",
+    "any",
+    ...editor.manifest.types.filter((d) => !d.params?.length).map((d) => d.id),
+  ];
+  return params.map((p) => ({
+    label: m.value.kindOf(
+      editor.ports(id)?.inputs.find(([, d]) => d.type.kind === "var" && d.type.name === p.name)?.[1]
+        .label ?? p.name,
+    ),
+    icon: "i-lucide-shapes",
+    children: [
+      {
+        label: m.value.auto,
+        type: "checkbox" as const,
+        checked: !pinned?.[p.name],
+        onSelect: () => editor.setTypeArg(id, p.name, undefined),
+      },
+      ...types.map((type) => ({
+        label: typeName(editor, t_(type)),
+        type: "checkbox" as const,
+        checked:
+          !!pinned?.[p.name] && typeName(editor, pinned[p.name]!) === typeName(editor, t_(type)),
+        onSelect: () => editor.setTypeArg(id, p.name, t_(type)),
+      })),
+    ],
+  }));
+}
+
 function itemsFor(t: MenuTarget): ContextMenuItem[][] {
   const msg = m.value;
   const history: ContextMenuItem[] = [
@@ -749,6 +882,7 @@ function itemsFor(t: MenuTarget): ContextMenuItem[][] {
             ]
           : []),
       ],
+      ...(kinds(t.node).length ? [kinds(t.node)] : []),
       [
         {
           label: msg.delete,
@@ -825,7 +959,20 @@ watch(editor.focused, async (request) => {
   const n = findNode(request.node);
   if (!n) return;
   addSelectedNodes([n]);
-  await fit({ ids: [request.node], maxZoom: 1.2, duration: 300 });
+  // One that can be seen and read stays where it is.
+  const { x, y, zoom } = viewport.value;
+  const at = places.value[request.node] ?? n.position;
+  const [left, above] = [at.x * zoom + x, at.y * zoom + y];
+  const readable = zoom >= 0.5;
+  if (
+    readable &&
+    left >= 0 &&
+    above >= top &&
+    left + n.dimensions.width * zoom <= dimensions.value.width &&
+    above + n.dimensions.height * zoom <= dimensions.value.height - 70
+  )
+    return;
+  await fit({ ids: [request.node], maxZoom: readable ? zoom : 1, duration: 300 });
 });
 watch(editor.graphId, async () => {
   await nextTick();
@@ -841,6 +988,27 @@ const grid = computed(() => {
   return { backgroundSize: `${size}px ${size}px`, backgroundPosition: `${x}px ${y}px` };
 });
 
+const viewItems = computed(() => [
+  {
+    label: m.value.snapToGrid,
+    type: "checkbox" as const,
+    checked: snap.value,
+    onUpdateChecked: (on: boolean) => (snap.value = on),
+  },
+  {
+    label: m.value.minimap,
+    type: "checkbox" as const,
+    checked: minimap.value,
+    onUpdateChecked: (on: boolean) => (minimap.value = on),
+  },
+]);
+
+/** What was added is selected: its keys are the canvas's. */
+function toRoot(event: Event): void {
+  event.preventDefault();
+  root.value?.focus({ preventScroll: true });
+}
+
 // A closing menu would focus the canvas root; when an item opened the quick-add, its search keeps focus, and
 // a new comment gets its text field.
 let newComment: string | undefined;
@@ -855,23 +1023,25 @@ function refocus(event: Event): void {
   field.focus();
 }
 function addComment(screen: XY): void {
-  newComment = editor.addComment(flowAt(screen));
+  const id = editor.addComment(flowAt(screen));
+  newComment = id;
+  // From the bar no menu closes, so nothing gives it the keyboard later.
+  void nextTick(() => nextTick(() => newComment === id && commentField(id)?.focus()));
 }
 </script>
 <template>
   <UContextMenu :items="menuItems" size="sm" :content="{ onCloseAutoFocus: refocus }">
     <div
       ref="root"
-      class="wf-canvas relative size-full outline-none"
+      class="wf-canvas"
       tabindex="-1"
       data-flow
       :style="grid"
-      @dragover.prevent
-      @drop.prevent="onDrop"
       @pointerdown.capture="onPointerdown"
       @keydown.capture="$event.key.startsWith('Arrow') && motion.settle()"
       @pointermove="pointer = { x: $event.clientX, y: $event.clientY }"
       @pointerleave="pointer = undefined"
+      @focusout="nextTick(measure)"
       @dblclick="onDblclick"
       @contextmenu.capture="onContextmenu"
     >
@@ -906,240 +1076,194 @@ function addComment(screen: XY): void {
       >
         <template #node-workflow="p">
           <slot name="node" :id="p.id" :selected="p.selected">
-            <WorkflowNode :id="p.id" :selected="p.selected">
-              <template v-if="$slots.widget" #widget="w"
-                ><slot name="widget" v-bind="w"
-              /></template>
-            </WorkflowNode>
+            <WorkflowNode :id="p.id" :selected="p.selected" />
           </slot>
         </template>
         <template #node-wf-group="p"><WorkflowFrame :id="p.id" kind="group" /></template>
         <template #node-wf-comment="p"><WorkflowFrame :id="p.id" kind="comment" /></template>
       </VueFlow>
 
-      <!-- Overlays, kept clear of panels over the canvas's edges (`insets`). -->
-      <div
-        class="pointer-events-none absolute inset-y-0 z-5"
-        data-flow-id="wf-overlays"
-        :style="{ left: `${insets.left ?? 0}px`, right: `${insets.right ?? 0}px` }"
-      >
-        <div
-          v-if="!editor.graph.value.nodes.length"
-          class="absolute inset-0 flex items-center justify-center p-6"
-        >
-          <div class="flex max-w-xs flex-col items-center gap-2 text-center">
-            <span
-              class="flex size-11 items-center justify-center rounded-full bg-elevated text-muted"
-            >
-              <UIcon name="i-lucide-mouse-pointer-click" class="size-5" />
-            </span>
-            <p class="text-sm font-medium text-highlighted">{{ m.emptyTitle }}</p>
-            <p class="text-sm text-muted">{{ m.emptyHint }}</p>
-          </div>
+      <div class="wf-over" :style="{ top: `${top}px` }" data-flow-id="wf-overlays">
+        <div v-if="!editor.graph.value.nodes.length" class="wf-empty">
+          <p>{{ m.emptyTitle }}</p>
+          <p>{{ m.emptyHint }}</p>
         </div>
 
-        <!-- Top center, stacked: where you are, the live run, the latest hint. -->
-        <div class="absolute top-3 left-1/2 flex -translate-x-1/2 flex-col items-center gap-2">
-          <div
-            v-if="block"
-            class="pointer-events-auto flex items-center gap-0.5 rounded-full bg-default p-1 shadow-sm ring ring-default"
-          >
+        <!-- At the top: where you are, and what can't be. -->
+        <div class="wf-over-top">
+          <div v-if="block" class="wf-float wf-bar">
             <UButton
-              color="neutral"
-              variant="ghost"
-              size="xs"
-              class="rounded-full"
-              icon="i-lucide-workflow"
-              :label="m.main"
-              @click="editor.graphId.value = 'main'"
-            />
-            <UIcon name="i-lucide-chevron-right" class="size-3.5 text-dimmed" />
-            <span class="flex items-center gap-1.5 px-2 text-xs font-medium text-highlighted">
-              <UIcon name="i-lucide-puzzle" class="size-3.5 text-(--wf-pink)" />
-              {{ block.name }}
-            </span>
-          </div>
-
-          <div
-            v-if="editor.running.value"
-            class="pointer-events-auto flex items-center gap-1 rounded-full bg-default py-1 ps-3 pe-1 shadow-lg ring ring-info/50"
-          >
-            <UIcon
-              :name="paused ? 'i-lucide-circle-pause' : 'i-lucide-loader-circle'"
-              class="size-4 text-info"
-              :class="!paused && 'animate-spin'"
-            />
-            <span class="max-w-64 truncate pe-2 text-sm text-default">{{
-              paused ? m.pausedBefore(editor.title(paused)) : m.running
-            }}</span>
-            <template v-if="paused">
-              <UButton
-                color="neutral"
-                variant="ghost"
-                size="sm"
-                class="rounded-full"
-                icon="i-lucide-step-forward"
-                :label="m.step"
-                @click="editor.step()"
-              />
-              <UButton
-                color="neutral"
-                variant="ghost"
-                size="sm"
-                class="rounded-full"
-                icon="i-lucide-play"
-                :label="m.resume"
-                @click="resumeRun"
-              />
-            </template>
-            <UButton
-              v-else
               color="neutral"
               variant="ghost"
               size="sm"
-              class="rounded-full"
-              icon="i-lucide-pause"
-              :label="m.pause"
-              @click="editor.stepping.value = true"
+              icon="i-lucide-chevron-left"
+              :label="m.main"
+              @click="editor.graphId.value = 'main'"
+            />
+            <UPopover :content="{ align: 'start' }">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                trailing-icon="i-lucide-chevron-down"
+                :label="block.name"
+              />
+              <template #content>
+                <WorkflowSignature
+                  :key="block.id"
+                  :editor="editor"
+                  :id="block.id"
+                  named
+                  class="w-96 max-w-[calc(100vw-24px)] p-3"
+                />
+              </template>
+            </UPopover>
+          </div>
+          <p v-if="slots.notice" class="wf-float wf-notice"><slot name="notice" /></p>
+          <p v-if="hint" class="wf-float wf-notice" data-hint role="alert">{{ hint }}</p>
+        </div>
+
+        <div class="wf-over-end">
+          <div v-if="selectedIds.length > 1" class="wf-float wf-bar">
+            <span>{{ m.selected(selectedIds.length) }}</span>
+            <slot name="selection" :nodes="selectedIds" />
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-group"
+              :label="m.group"
+              @click="groupSelected"
+            />
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-puzzle"
+              :label="m.makeBlock"
+              @click="makeBlock(selectedIds)"
+            />
+            <UDropdownMenu :items="arrangeItems" size="sm" :content="{ side: 'top' }">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                icon="i-lucide-layout-grid"
+                :label="m.arrange"
+              />
+            </UDropdownMenu>
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-copy-plus"
+              :aria-label="m.duplicate"
+              :title="m.duplicate"
+              @click="duplicate(selectedIds)"
             />
             <UButton
               color="error"
               variant="ghost"
               size="sm"
-              class="rounded-full"
-              icon="i-lucide-square"
-              :label="m.cancel"
-              @click="editor.cancel()"
+              icon="i-lucide-trash-2"
+              :aria-label="m.delete"
+              :title="m.delete"
+              @click="editor.removeNodes(selectedIds)"
             />
           </div>
-
-          <UBadge
-            v-if="hint"
-            class="shadow-lg"
-            color="error"
-            size="lg"
-            icon="i-lucide-circle-alert"
-            :label="hint"
-          />
-        </div>
-
-        <div
-          v-if="selectedIds.length > 1"
-          class="pointer-events-auto absolute bottom-14 left-1/2 flex -translate-x-1/2 items-center gap-1 rounded-full bg-default py-1 ps-4 pe-1.5 shadow-lg ring ring-default"
-        >
-          <span class="pe-2 text-sm whitespace-nowrap text-muted">{{
-            m.selected(selectedIds.length)
-          }}</span>
-          <slot name="selection" :nodes="selectedIds" />
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            class="rounded-full"
-            icon="i-lucide-group"
-            :label="m.group"
-            @click="groupSelected"
-          />
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            class="rounded-full"
-            icon="i-lucide-puzzle"
-            :label="m.makeBlock"
-            @click="makeBlock(selectedIds)"
-          />
-          <UDropdownMenu :items="arrangeItems" size="sm" :content="{ side: 'top' }">
+          <div class="wf-float wf-bar">
+            <UPopover v-model:open="adding" :content="{ side: 'top', onCloseAutoFocus: toRoot }">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                icon="i-lucide-plus"
+                :label="m.addStep"
+              />
+              <template #content>
+                <WorkflowStepMenu
+                  :editor="editor"
+                  :entries="editor.entries.value"
+                  create
+                  @pick="addHere"
+                  @variable="newVariable"
+                  @block="newBlock"
+                  @close="adding = false"
+                />
+              </template>
+            </UPopover>
             <UButton
               color="neutral"
               variant="ghost"
               size="sm"
-              class="rounded-full"
-              icon="i-lucide-layout-grid"
-              trailing-icon="i-lucide-chevron-up"
-              :label="m.arrange"
+              icon="i-lucide-sticky-note"
+              :aria-label="m.addComment"
+              :title="m.addComment"
+              @click="addComment(centerScreen())"
             />
-          </UDropdownMenu>
-          <UButton
-            color="neutral"
-            variant="ghost"
-            size="sm"
-            class="rounded-full"
-            icon="i-lucide-copy-plus"
-            :label="m.duplicate"
-            @click="duplicate(selectedIds)"
-          />
-          <UButton
-            color="error"
-            variant="ghost"
-            size="sm"
-            class="rounded-full"
-            icon="i-lucide-trash-2"
-            :label="m.delete"
-            @click="editor.removeNodes(selectedIds)"
-          />
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-wand-sparkles"
+              :label="m.tidyUp"
+              @click="tidyUp"
+            />
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-minus"
+              :aria-label="m.zoomOut"
+              :title="m.zoomOut"
+              @click="zoomOut({ duration: 200 })"
+            />
+            <output>{{ Math.round(viewport.zoom * 100) }}%</output>
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-plus"
+              :aria-label="m.zoomIn"
+              :title="m.zoomIn"
+              @click="zoomIn({ duration: 200 })"
+            />
+            <UButton
+              color="neutral"
+              variant="ghost"
+              size="sm"
+              icon="i-lucide-scan"
+              :aria-label="m.fitView"
+              :title="m.fitView"
+              @click="fit()"
+            />
+            <UDropdownMenu :items="viewItems" size="sm" :content="{ side: 'top' }">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                icon="i-lucide-ellipsis"
+                :aria-label="m.moreActions"
+              />
+            </UDropdownMenu>
+          </div>
         </div>
 
-        <UFieldGroup class="pointer-events-auto absolute bottom-3 left-3 shadow-sm">
-          <UButton
-            color="neutral"
-            variant="outline"
-            size="sm"
-            icon="i-lucide-zoom-in"
-            :aria-label="m.zoomIn"
-            @click="zoomIn({ duration: 200 })"
-          />
-          <UButton
-            color="neutral"
-            variant="outline"
-            size="sm"
-            icon="i-lucide-zoom-out"
-            :aria-label="m.zoomOut"
-            @click="zoomOut({ duration: 200 })"
-          />
-          <UButton
-            color="neutral"
-            variant="outline"
-            size="sm"
-            icon="i-lucide-scan"
-            :aria-label="m.fitView"
-            @click="fit()"
-          />
-          <UButton
-            :color="snap ? 'primary' : 'neutral'"
-            :variant="snap ? 'soft' : 'outline'"
-            size="sm"
-            icon="i-lucide-magnet"
-            :aria-label="m.snapToGrid"
-            :aria-pressed="snap"
-            @click="snap = !snap"
-          />
-          <UButton
-            :color="minimap ? 'primary' : 'neutral'"
-            :variant="minimap ? 'soft' : 'outline'"
-            size="sm"
-            icon="i-lucide-map"
-            :aria-label="m.minimap"
-            :aria-pressed="minimap"
-            @click="minimap = !minimap"
-          />
-        </UFieldGroup>
-
-        <div v-if="minimap" class="pointer-events-auto absolute right-3 bottom-3 flex">
+        <div v-if="minimap" class="wf-over-map">
           <WorkflowMinimap :flow-id="flowId" :editor="editor" />
         </div>
       </div>
 
-      <WorkflowQuickAdd
+      <WorkflowStepMenu
         v-if="quick"
-        class="absolute z-20"
+        class="wf-float wf-quick"
         :style="quickStyle"
         :editor="editor"
         :entries="quickEntries"
         @pick="pick"
         @close="closeQuick"
       />
-      <div v-if="quick" class="absolute inset-0 z-15" @pointerdown="closeQuick" />
+      <div v-if="quick" class="wf-quick-away" @pointerdown="closeQuick" />
     </div>
   </UContextMenu>
 </template>

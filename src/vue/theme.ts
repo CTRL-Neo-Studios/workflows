@@ -1,4 +1,5 @@
 import type { NodeMode, TypeTable, TypeTerm } from "../core";
+import type { WorkflowEditor } from "./editor";
 
 /** Named colors a `TypeDef.color` may use; each is a `--wf-<name>` variable in style.css. Other values pass through as CSS. */
 export const PALETTE: readonly string[] = [
@@ -53,20 +54,31 @@ export function typeShape(term: TypeTerm | undefined): "one" | "list" | "dict" {
   return term.id === "List" ? "list" : term.id === "Dictionary" ? "dict" : "one";
 }
 
-export interface ModeStyle {
-  /** Nuxt UI semantic color, so modes follow the host's theme. */
-  color: "error" | "info" | "success" | "warning";
-  /** Default icon; a manifest's `icon` replaces it. */
-  icon: string;
-  /** Classes for the icon tile. Full strings, so Tailwind finds them when it scans this package. */
-  tile: string;
+/** A type in the words a person uses: a List of notes, a Number; the language's own by their labels. */
+export function typeName(
+  editor: Pick<WorkflowEditor, "messages" | "types">,
+  term: TypeTerm,
+): string {
+  const m = editor.messages.value;
+  if (term.kind === "var") return m.anything;
+  if (term.id === "List")
+    return m.listOf(term.args?.[0] ? typeName(editor, term.args[0]) : m.anything);
+  const builtIn: Record<string, string> = {
+    string: m.aText,
+    number: m.aNumber,
+    boolean: m.yesOrNo,
+    any: m.anything,
+    Dictionary: m.aDictionary,
+  };
+  return builtIn[term.id] ?? editor.types.get(term.id)?.label ?? term.id;
 }
 
-export const MODE_STYLES: Record<NodeMode, ModeStyle> = {
-  event: { color: "error", icon: "i-lucide-zap", tile: "bg-error/10 text-error" },
-  exec: { color: "info", icon: "i-lucide-play", tile: "bg-info/10 text-info" },
-  pure: { color: "success", icon: "i-lucide-sigma", tile: "bg-success/10 text-success" },
-  once: { color: "warning", icon: "i-lucide-database", tile: "bg-warning/10 text-warning" },
+/** A node's icon when neither it nor its category has one. */
+export const MODE_ICONS: Record<NodeMode, string> = {
+  event: "i-lucide-zap",
+  exec: "i-lucide-play",
+  pure: "i-lucide-sigma",
+  once: "i-lucide-database",
 };
 
 /** Short text for a traced value: strings quoted, collections by size. */

@@ -9,7 +9,7 @@ import { computed, reactive, ref } from "vue";
 import { CompileError, type DocumentV1, type RunResult } from "../src/core";
 import { archiveDrafts, vertex, type VertexEffects } from "../src/core/fixtures/section10";
 import { buildDocument, formatTrace, record, run } from "../src/core/testing";
-import { useWorkflowEditor, WorkflowWorkbench } from "../src/vue";
+import { useWorkflowEditor, WorkflowViews, WorkflowWorkbench, type WorkflowView } from "../src/vue";
 
 // The §10 language against an in-memory vault.
 interface VaultFile {
@@ -54,23 +54,11 @@ const effects: VertexEffects = {
 };
 
 const empty = (): DocumentV1 => buildDocument(vertex, { nodes: {} });
-// §10 as the spec draws it, left to right.
-function example(): DocumentV1 {
-  const doc = archiveDrafts();
-  doc.view.positions = {
-    n1: { x: 0, y: 40 },
-    n2: { x: 0, y: 200 },
-    n3: { x: 380, y: 60 },
-    n4: { x: 400, y: 320 },
-    n6: { x: 640, y: 320 },
-    n5: { x: 940, y: 40 },
-    n7: { x: 1260, y: 40 },
-  };
-  return doc;
-}
+const example = archiveDrafts;
 
 const editor = useWorkflowEditor(vertex.manifest, empty());
 const canvasKey = ref(0);
+const view = ref<WorkflowView>("steps");
 function load(doc: DocumentV1): void {
   editor.document.value = doc;
   canvasKey.value++; // a fresh canvas fits the new document into view
@@ -84,6 +72,7 @@ const error = ref<string>();
 /** `step`: stop before the first node, as if Pause was pressed at once. */
 async function start(step = false): Promise<void> {
   error.value = undefined;
+  if (!editor.ready()) return;
   editor.stepping.value = step;
   try {
     const rec = record(effects);
@@ -134,6 +123,7 @@ const mode = useColorMode();
           label="Load §10 example"
           @click="load(example())"
         />
+        <WorkflowViews v-model="view" :editor="editor" />
         <span class="flex-1" />
         <UButton
           color="neutral"
@@ -161,104 +151,107 @@ const mode = useColorMode();
         />
       </header>
 
-      <main class="min-h-0 flex-1">
-        <WorkflowWorkbench :key="canvasKey" :editor="editor">
-          <template #inspector>
-            <div class="flex flex-col gap-5 border-t border-default p-3">
-              <section class="run">
-                <h2 class="mb-2 text-xs font-medium text-dimmed">Run</h2>
-                <UAlert
-                  v-if="error"
-                  color="error"
-                  variant="subtle"
-                  icon="i-lucide-circle-x"
-                  :title="error"
-                />
-                <p v-else-if="!result" class="text-sm text-muted">Not run yet.</p>
-                <UAlert
-                  v-else
-                  :color="result.status === 'ok' ? 'success' : 'error'"
-                  variant="subtle"
-                  :icon="
-                    result.status === 'ok' ? 'i-lucide-circle-check' : 'i-lucide-octagon-alert'
-                  "
-                  :title="`${result.status} · ${result.steps} steps`"
-                  :description="result.fault ? `${result.fault.code}: ${result.fault.message}` : ''"
-                />
-                <ol v-if="log.length" class="mt-2 list-decimal ps-5 font-mono text-xs text-toned">
-                  <li v-for="(line, i) in log" :key="i">{{ line }}</li>
-                </ol>
-              </section>
+      <main class="flex min-h-0 flex-1">
+        <WorkflowWorkbench
+          :key="canvasKey"
+          v-model:view="view"
+          class="min-w-0 flex-1"
+          :editor="editor"
+          title="Archive drafts"
+        />
+        <aside class="w-80 shrink-0 overflow-y-auto border-s border-default">
+          <div class="flex flex-col gap-5 p-3">
+            <section class="run">
+              <h2 class="mb-2 text-xs font-medium text-dimmed">Run</h2>
+              <UAlert
+                v-if="error"
+                color="error"
+                variant="subtle"
+                icon="i-lucide-circle-x"
+                :title="error"
+              />
+              <p v-else-if="!result" class="text-sm text-muted">Not run yet.</p>
+              <UAlert
+                v-else
+                :color="result.status === 'ok' ? 'success' : 'error'"
+                variant="subtle"
+                :icon="result.status === 'ok' ? 'i-lucide-circle-check' : 'i-lucide-octagon-alert'"
+                :title="`${result.status} · ${result.steps} steps`"
+                :description="result.fault ? `${result.fault.code}: ${result.fault.message}` : ''"
+              />
+              <ol v-if="log.length" class="mt-2 list-decimal ps-5 font-mono text-xs text-toned">
+                <li v-for="(line, i) in log" :key="i">{{ line }}</li>
+              </ol>
+            </section>
 
-              <section class="vault">
-                <div class="mb-2 flex items-center justify-between">
-                  <h2 class="text-xs font-medium text-dimmed">Vault</h2>
-                  <UButton
-                    color="neutral"
-                    variant="ghost"
-                    size="xs"
-                    icon="i-lucide-rotate-ccw"
-                    label="Reset"
-                    @click="resetVault"
-                  />
-                </div>
-                <div class="divide-y divide-default rounded-md border border-default text-xs">
-                  <div
-                    v-for="f in vault"
-                    :key="f.path + JSON.stringify(f.props)"
-                    class="flex flex-col gap-1 p-2"
-                  >
-                    <code class="text-highlighted">{{ f.path }}</code>
-                    <div class="flex flex-wrap items-center gap-1">
-                      <UBadge
-                        v-for="t in f.tags"
-                        :key="t"
-                        color="secondary"
-                        variant="subtle"
-                        size="sm"
-                        :label="`#${t}`"
-                      />
-                      <code class="text-muted">{{ JSON.stringify(f.props) }}</code>
-                    </div>
+            <section class="vault">
+              <div class="mb-2 flex items-center justify-between">
+                <h2 class="text-xs font-medium text-dimmed">Vault</h2>
+                <UButton
+                  color="neutral"
+                  variant="ghost"
+                  size="xs"
+                  icon="i-lucide-rotate-ccw"
+                  label="Reset"
+                  @click="resetVault"
+                />
+              </div>
+              <div class="divide-y divide-default rounded-md border border-default text-xs">
+                <div
+                  v-for="f in vault"
+                  :key="f.path + JSON.stringify(f.props)"
+                  class="flex flex-col gap-1 p-2"
+                >
+                  <code class="text-highlighted">{{ f.path }}</code>
+                  <div class="flex flex-wrap items-center gap-1">
+                    <UBadge
+                      v-for="t in f.tags"
+                      :key="t"
+                      color="secondary"
+                      variant="subtle"
+                      size="sm"
+                      :label="`#${t}`"
+                    />
+                    <code class="text-muted">{{ JSON.stringify(f.props) }}</code>
                   </div>
                 </div>
-              </section>
+              </div>
+            </section>
 
-              <UCollapsible v-if="traceLines.length">
-                <UButton
-                  color="neutral"
-                  variant="ghost"
-                  size="sm"
-                  block
-                  class="justify-start"
-                  trailing-icon="i-lucide-chevron-down"
-                  :label="`Trace (${traceLines.length})`"
-                />
-                <template #content>
-                  <pre class="max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs">{{
-                    traceLines.join("\n")
-                  }}</pre>
-                </template>
-              </UCollapsible>
-              <UCollapsible>
-                <UButton
-                  color="neutral"
-                  variant="ghost"
-                  size="sm"
-                  block
-                  class="justify-start"
-                  trailing-icon="i-lucide-chevron-down"
-                  label="Document JSON"
-                />
-                <template #content>
-                  <pre class="json max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs">{{
-                    json
-                  }}</pre>
-                </template>
-              </UCollapsible>
-            </div>
-          </template>
-        </WorkflowWorkbench>
+            <UCollapsible v-if="traceLines.length">
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                block
+                class="justify-start"
+                trailing-icon="i-lucide-chevron-down"
+                :label="`Trace (${traceLines.length})`"
+              />
+              <template #content>
+                <pre class="max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs">{{
+                  traceLines.join("\n")
+                }}</pre>
+              </template>
+            </UCollapsible>
+            <UCollapsible>
+              <UButton
+                color="neutral"
+                variant="ghost"
+                size="sm"
+                block
+                class="justify-start"
+                trailing-icon="i-lucide-chevron-down"
+                label="Document JSON"
+              />
+              <template #content>
+                <pre class="json max-h-80 overflow-auto rounded-md bg-muted p-2 text-xs">{{
+                  json
+                }}</pre>
+              </template>
+            </UCollapsible>
+          </div>
+        </aside>
       </main>
     </div>
   </UApp>

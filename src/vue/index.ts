@@ -1,6 +1,5 @@
 export {
   arrange,
-  PALETTE_MIME,
   parseClip,
   useWorkflowEditor,
   type ArrangeOp,
@@ -25,16 +24,28 @@ export {
   type XY,
 } from "./editor";
 export { defaultMessages, type WorkflowMessages } from "./messages";
-export { formatValue, PALETTE, paletteColor, typeColor, typeShape } from "./theme";
+export { faultText } from "./steps";
+export type {
+  InputKind,
+  InputPath,
+  OfferGroup,
+  Sentence,
+  SentencePart,
+  StepOutcome,
+  StepProblem,
+  StepsEditor,
+  ValueOffer,
+  ValueView,
+} from "./steps";
+export { formatValue, PALETTE, paletteColor, typeColor, typeName, typeShape } from "./theme";
 export { default as WorkflowCanvas } from "./WorkflowCanvas.vue";
-export { default as WorkflowDiagnostics } from "./WorkflowDiagnostics.vue";
-export { default as WorkflowInspector } from "./WorkflowInspector.vue";
 export { default as WorkflowMinimap } from "./WorkflowMinimap.vue";
 export { default as WorkflowNode } from "./WorkflowNode.vue";
-export { default as WorkflowPalette } from "./WorkflowPalette.vue";
-export { default as WorkflowQuickAdd } from "./WorkflowQuickAdd.vue";
 export { default as WorkflowSignature } from "./WorkflowSignature.vue";
+export { default as WorkflowStepMenu } from "./WorkflowStepMenu.vue";
+export { default as WorkflowSteps } from "./WorkflowSteps.vue";
 export { default as WorkflowTypeSelect } from "./WorkflowTypeSelect.vue";
 export { default as WorkflowVariable } from "./WorkflowVariable.vue";
+export { default as WorkflowViews, type WorkflowView } from "./WorkflowViews.vue";
 export { default as WorkflowWidget } from "./WorkflowWidget.vue";
 export { default as WorkflowWorkbench } from "./WorkflowWorkbench.vue";

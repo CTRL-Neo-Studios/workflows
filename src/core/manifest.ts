@@ -40,6 +40,11 @@ export interface NodeManifest {
    * port names (a translation, say); without one, `exec` and `then` show none.
    */
   exec?: { in?: string[]; out: string[]; labels?: Record<string, string> };
+  /**
+   * Exec nodes: outputs that have a value only inside an exec output's chain (a loop's `item` in `body`) or while one
+   * input is read (`ctx.input(port, { scope })`), by that port. The others have theirs once the node has run.
+   */
+  scopes?: Record<string, string[]>;
   typeParams?: TypeParamDef[];
   inputs?: Record<string, DataPortDef>;
   outputs?: Record<string, DataPortDef>;
@@ -51,6 +56,11 @@ export interface NodeManifest {
    * `'Rename {file} to {newName}'`.
    */
   label: string;
+  /**
+   * Its outputs are what its one needed input has: editors say `File › name` instead of the sentence, by the outputs'
+   * labels, and offer them wherever there's a value of that kind.
+   */
+  property?: true;
   /** A `CategoryDef` id. Uncategorized nodes are grouped by namespace. */
   category?: string;
   description?: string;
@@ -59,7 +69,7 @@ export interface NodeManifest {
   color?: string;
 }
 
-/** A group of nodes in editors: the palette's sections, and the tint of their nodes' headers. */
+/** A group of nodes in editors: a section in the lists of steps and values, and the color of its nodes' icons. */
 export interface CategoryDef {
   /** Namespaced like nodes: `std.control`, `vertex.files`. `core.` is reserved. */
   id: string;
@@ -210,6 +220,16 @@ function checkNode(
     }
     const error = checkTerm(port.type, types, params);
     if (error) return `output '${name}': ${error}`;
+  }
+
+  const needed = Object.values(node.inputs ?? {}).filter((p) => p.required && p.wire !== false);
+  if (node.property && (!dataOnly || needed.length !== 1))
+    return "property is for pure and once nodes with one required input";
+  for (const [port, outputs] of Object.entries(node.scopes ?? {})) {
+    if (!execOut.includes(port) && !Object.hasOwn(node.inputs ?? {}, port))
+      return `scopes names '${port}', which isn't an exec output or an input`;
+    const unknown = outputs.find((name) => !Object.hasOwn(node.outputs ?? {}, name));
+    if (unknown !== undefined) return `scopes names '${unknown}', which isn't an output`;
   }
 
   const variadic = node.variadic;
